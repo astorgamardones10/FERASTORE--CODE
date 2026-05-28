@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ferastore · Tarjeta de Fidelización</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;600;700&family=DM+Sans:wght@400;500;700;800&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0f0a00; }
+    input:focus { outline: none; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 2px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+const STORAGE_KEY = "ferastore_loyalty_v1";
+const ADMIN_PIN = "FERA2026";
+
+const ROWS = [
+  { id: 1, label: "Compras sobre $5.000",  maxStamps: 10, reward: "5%",  color: "#b45309", light: "#fef3c7", border: "#d97706" },
+  { id: 2, label: "Compras sobre $10.000", maxStamps: 8,  reward: "10%", color: "#15803d", light: "#f0fdf4", border: "#16a34a" },
+  { id: 3, label: "Compras sobre $15.000", maxStamps: 6,  reward: "15%", color: "#1d4ed8", light: "#eff6ff", border: "#2563eb" },
+];
+
+function load() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); }
+  catch { return {}; }
+}
+function save(data) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch {}
+}
+
+function Stamp({ filled, color, animating }) {
+  return (
+    <div style={{
+      width: 30, height: 30, borderRadius: "50%",
+      background: filled ? color : "transparent",
+      border: `2px solid ${filled ? color : "#d1d5db"}`,
+      display: "flex", alignItems: "center", justifyContent: "center",
+      fontSize: 13, color: "white", flexShrink: 0,
+      transform: animating ? "scale(1.4)" : "scale(1)",
+      transition: "transform 0.3s cubic-bezier(.34,1.56,.64,1), background 0.2s",
+      boxShadow: filled ? `0 2px 8px ${color}55` : "none",
+    }}>
+      {filled ? "✦" : ""}
+    </div>
+  );
+}
+
+function RowCard({ row, count, forAdmin, customerKey, onStamp, onReset, stampAnim }) {
+  const done = count >= row.maxStamps;
+  return (
+    <div style={{
+      borderRadius: 14, padding: "14px 14px 10px",
+      background: done ? row.light : "#fafafa",
+      border: `2px solid ${done ? row.border : "#e5e7eb"}`,
+      marginBottom: 12, transition: "all 0.3s",
+    }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 11, fontWeight: 800, color: row.color, fontFamily: "'DM Sans', sans-serif" }}>
+            {row.label}
+          </span>
+          {done && <span style={{ fontSize: 13 }}>✅</span>}
+        </div>
+        <span style={{
+          background: row.color, color: "white", fontSize: 11, fontWeight: 800,
+          padding: "3px 10px", borderRadius: 20,
+        }}>{row.reward} OFF</span>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+        {Array(row.maxStamps).fill(0).map((_, i) => (
+          <Stamp
+            key={i} filled={i < count} color={row.color}
+            animating={stampAnim?.key === customerKey && stampAnim?.rowId === row.id && stampAnim?.idx === i}
+          />
+        ))}
+      </div>
+      <p style={{ margin: "8px 0 0", fontSize: 11, color: "#9ca3af" }}>
+        {count}/{row.maxStamps} sellos
+        {!done && ` — faltan ${row.maxStamps - count} para ${row.reward} off`}
+        {done && " — ¡Completada!"}
+      </p>
+      {forAdmin && (
+        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+          <button
+            onClick={() => onStamp(customerKey, row.id)}
+            disabled={done}
+            style={{
+              flex: 1, padding: "7px 0", borderRadius: 8,
+              background: done ? "#e5e7eb" : row.color,
+              color: "white", border: "none",
+              cursor: done ? "not-allowed" : "pointer",
+              fontWeight: 800, fontSize: 13, opacity: done ? 0.6 : 1,
+            }}>+ Sello</button>
+          <button
+            onClick={() => onReset(customerKey, row.id)}
+            style={{
+              padding: "7px 14px", borderRadius: 8, background: "#f3f4f6",
+              color: "#6b7280", border: "none", cursor: "pointer", fontSize: 12,
+            }}>↺</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function App() {
+  const [screen, setScreen]       = useState("home");
+  const [name, setName]           = useState("");
+  const [phone, setPhone]         = useState("");
+  const [pin, setPin]             = useState("");
+  const [customers, setCustomers] = useState(load);
+  const [currentKey, setCurrentKey] = useState(null);
+  const [search, setSearch]       = useState("");
+  const [toast, setToast]         = useState(null);
+  const [stampAnim, setStampAnim] = useState(null);
+
+  const persist = (data) => { setCustomers(data); save(data); };
+
+  const showToast = (msg, ok = true) => {
+    setToast({ msg, ok });
+    setTimeout(() => setToast(null), 3200);
+  };
+
+  const makeKey = (n, p) =>
+    `${n.trim().toLowerCase().replace(/\s+/g, "_")}_${p.trim().replace(/\D/g, "").slice(-4)}`;
+
+  const handleAccess = () => {
+    if (!name.trim() || !phone.trim()) return showToast("Ingresa tu nombre y teléfono", false);
+    const key = makeKey(name, phone);
+    const all = { ...customers };
+    if (!all[key]) {
+      all[key] = {
+        key, name: name.trim(), phone: phone.trim(),
+        rows: { 1: 0, 2: 0, 3: 0 },
+        rewards: { 1: false, 2: false, 3: false, full: false },
+        createdAt: new Date().toISOString(),
+      };
+      persist(all);
+      showToast("¡Bienvenido/a a Ferastore! 🎉");
+    }
+    setCurrentKey(key);
+    setScreen("card");
+  };
+
+  const handleAdmin = () => {
+    if (pin === ADMIN_PIN) { setScreen("admin"); setPin(""); }
+    else showToast("PIN incorrecto", false);
+  };
+
+  const addStamp = (key, rowId) => {
+    const c = customers[key];
+    const row = ROWS[rowId - 1];
+    if (!c || c.rows[rowId] >= row.maxStamps) return showToast("Fila ya completada", false);
+    const newCount = c.rows[rowId] + 1;
+    const newRows = { ...c.rows, [rowId]: newCount };
+    const newRewards = { ...c.rewards };
+    let msg = `✅ Sello F${rowId}: ${newCount}/${row.maxStamps} — ${c.name}`;
+    if (newCount === row.maxStamps) {
+      newRewards[rowId] = true;
+      msg = `🎉 ¡${c.name} gana ${row.reward} off!`;
+      const allDone = ROWS.every(r => (r.id === rowId ? true : newRows[r.id] >= r.maxStamps));
+      if (allDone) { newRewards.full = true; msg = `🏆 ¡Tarjeta completa! ${c.name} gana 20% off`; }
+    }
+    setStampAnim({ key, rowId, idx: newCount - 1 });
+    setTimeout(() => setStampAnim(null), 600);
+    persist({ ...customers, [key]: { ...c, rows: newRows, rewards: newRewards } });
+    showToast(msg);
+  };
+
+  const resetRow = (key, rowId) => {
+    const c = customers[key];
+    if (!c) return;
+    persist({ ...customers, [key]: { ...c, rows: { ...c.rows, [rowId]: 0 }, rewards: { ...c.rewards, [rowId]: false, full: false } } });
+    showToast(`Fila ${rowId} reiniciada`);
+  };
+
+  const isFullComplete = (c) => ROWS.every(r => c.rows[r.id] >= r.maxStamps);
+  const filtered = Object.values(customers).filter(c =>
+    !search || c.name.toLowerCase().includes(search.toLowerCase()) || c.phone.includes(search)
+  );
+
+  const btnPrimary = {
+    width: "100%", padding: 14, borderRadius: 12,
+    background: "linear-gradient(135deg, #b45309, #d97706)",
+    color: "white", fontWeight: 800, fontSize: 15, border: "none", cursor: "pointer",
+    fontFamily: "'DM Sans', sans-serif", boxShadow: "0 8px 24px rgba(180,83,9,0.35)",
+  };
+
+  return (
+    <>
+      <div style={{
+        minHeight: "100vh", padding: "24px 16px",
+        background: "linear-gradient(160deg, #0f0a00 0%, #1c1007 40%, #0a1628 100%)",
+        display: "flex", justifyContent: "center", alignItems: "flex-start",
+        fontFamily: "'DM Sans', sans-serif",
+      }}>
+        {toast && (
+          <div style={{
+            position: "fixed", top: 16, left: "50%", transform: "translateX(-50%)",
+            background: toast.ok ? "#15803d" : "#dc2626", color: "white",
+            padding: "10px 22px", borderRadius: 30, fontWeight: 700, fontSize: 13,
+            zIndex: 9999, boxShadow: "0 8px 30px rgba(0,0,0,0.4)",
+            whiteSpace: "nowrap", maxWidth: "92vw",
+          }}>{toast.msg}</div>
+        )}
+
+        <div style={{ width: "100%", maxWidth: 420 }}>
+
+          {/* HOME */}
+          {screen === "home" && (
+            <div>
+              <div style={{ textAlign: "center", marginBottom: 36 }}>
+                <div style={{
+                  width: 72, height: 72, borderRadius: "50%", margin: "0 auto 16px",
+                  background: "linear-gradient(135deg, #b45309, #d97706)",
+                  display: "flex", alignItems: "center", justifyContent: "center", fontSize: 32,
+                  boxShadow: "0 12px 40px rgba(180,83,9,0.5)",
+                }}>📚</div>
+                <h1 style={{ color: "#f5f0e8", fontSize: 32, fontWeight: 700, margin: "0 0 4px", fontFamily: "'Cormorant Garamond', serif", letterSpacing: 2 }}>
+                  FERASTORE
+                </h1>
+                <p style={{ color: "#d97706", fontSize: 12, margin: 0, letterSpacing: 3, textTransform: "uppercase", fontWeight: 700 }}>
+                  Diseño Creativo · Lautaro
+                </p>
+              </div>
+
+              <div style={{ background: "#f5f0e8", borderRadius: 22, padding: 28, boxShadow: "0 30px 80px rgba(0,0,0,0.5)" }}>
+                <h3 style={{ margin: "0 0 6px", color: "#1c1007", fontSize: 18, fontWeight: 700, fontFamily: "'Cormorant Garamond', serif" }}>
+                  Tu tarjeta de fidelización
+                </h3>
+                <p style={{ color: "#78716c", fontSize: 13, margin: "0 0 20px" }}>
+                  Acumula sellos y gana descuentos en cada compra.
+                </p>
+                {[["Nombre", name, setName, "Tu nombre completo", "text"],
+                  ["Teléfono", phone, setPhone, "912 345 678", "tel"]].map(([lbl, val, set, ph, type]) => (
+                  <div key={lbl}>
+                    <label style={{ fontSize: 11, fontWeight: 800, color: "#78716c", letterSpacing: 1, textTransform: "uppercase" }}>{lbl}</label>
+                    <input
+                      type={type} value={val} onChange={e => set(e.target.value)}
+                      placeholder={ph}
+                      onKeyDown={e => e.key === "Enter" && handleAccess()}
+                      style={{
+                        width: "100%", padding: "11px 14px", borderRadius: 10, fontSize: 15,
+                        border: "2px solid #e7e0d5", background: "white", color: "#1c1007",
+                        marginTop: 4, marginBottom: 14, display: "block", fontFamily: "'DM Sans', sans-serif",
+                      }}
+                    />
+                  </div>
+                ))}
+                <button onClick={handleAccess} style={btnPrimary}>Ver mi tarjeta →</button>
+
+                <div style={{ textAlign: "center", marginTop: 20, paddingTop: 18, borderTop: "1px solid #e7e0d5" }}>
+                  <p style={{ color: "#a8a29e", fontSize: 12, margin: "0 0 8px" }}>¿Cómo funciona?</p>
+                  <div style={{ display: "flex", justifyContent: "center", gap: 16, flexWrap: "wrap" }}>
+                    {ROWS.map(r => (
+                      <div key={r.id} style={{ textAlign: "center" }}>
+                        <div style={{ width: 8, height: 8, borderRadius: "50%", background: r.color, margin: "0 auto 3px" }} />
+                        <p style={{ fontSize: 10, color: "#78716c", margin: 0 }}>{r.maxStamps} sellos → {r.reward}</p>
+                      </div>
+                    ))}
+                    <div style={{ textAlign: "center" }}>
+                      <div style={{ fontSize: 10, margin: "0 auto 3px" }}>🏆</div>
+                      <p style={{ fontSize: 10, color: "#78716c", margin: 0 }}>Todo → 20% extra</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <button onClick={() => setScreen("adminLogin")} style={{
+                width: "100%", marginTop: 14, padding: 11,
+                background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)",
+                borderRadius: 10, color: "#57534e", fontSize: 12, cursor: "pointer",
+              }}>🔐 Acceso administrador</button>
+            </div>
+          )}
+
+          {/* ADMIN LOGIN */}
+          {screen === "adminLogin" && (
+            <div>
+              <button onClick={() => setScreen("home")} style={{ background: "none", border: "none", color: "#d97706", cursor: "pointer", marginBottom: 20, fontSize: 14 }}>← Volver</button>
+              <div style={{ background: "#f5f0e8", borderRadius: 22, padding: 28, boxShadow: "0 30px 80px rgba(0,0,0,0.5)" }}>
+                <h3 style={{ margin: "0 0 4px", fontFamily: "'Cormorant Garamond', serif", fontSize: 22, color: "#1c1007" }}>Administrador</h3>
+                <p style={{ color: "#78716c", fontSize: 13, margin: "0 0 20px" }}>Ingresa el PIN para gestionar las tarjetas.</p>
+                <input
+                  type="password" value={pin} onChange={e => setPin(e.target.value)}
+                  onKeyDown={e => e.key === "Enter" && handleAdmin()}
+                  placeholder="PIN de administrador"
+                  style={{
+                    width: "100%", padding: "11px 14px", borderRadius: 10, fontSize: 15,
+                    border: "2px solid #e7e0d5", background: "white", color: "#1c1007",
+                    marginBottom: 16, display: "block", fontFamily: "'DM Sans', sans-serif",
+                  }}
+                />
+                <button onClick={handleAdmin} style={{ ...btnPrimary, background: "linear-gradient(135deg, #15803d, #16a34a)", boxShadow: "0 8px 24px rgba(21,128,61,0.35)" }}>
+                  Ingresar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* CUSTOMER CARD */}
+          {screen === "card" && currentKey && (() => {
+            const c = customers[currentKey];
+            if (!c) return null;
+            const full = isFullComplete(c);
+            const totalStamps = ROWS.reduce((s, r) => s + c.rows[r.id], 0);
+            const maxStamps = ROWS.reduce((s, r) => s + r.maxStamps, 0);
+            return (
+              <div>
+                <div style={{
+                  borderRadius: 22, padding: 24, marginBottom: 16,
+                  background: full
+                    ? "linear-gradient(135deg, #92400e 0%, #b45309 50%, #d97706 100%)"
+                    : "linear-gradient(135deg, #1c1007 0%, #292307 60%, #0a1628 100%)",
+                  border: full ? "1px solid #f59e0b" : "1px solid rgba(255,255,255,0.1)",
+                  boxShadow: full ? "0 20px 60px rgba(180,83,9,0.5)" : "0 20px 60px rgba(0,0,0,0.5)",
+                }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
+                    <div>
+                      <p style={{ color: "rgba(255,255,255,0.5)", fontSize: 10, margin: "0 0 4px", letterSpacing: 2, textTransform: "uppercase" }}>Tarjeta de Fidelización</p>
+                      <h2 style={{ color: "#f5f0e8", fontSize: 22, fontWeight: 700, margin: 0, fontFamily: "'Cormorant Garamond', serif" }}>{c.name}</h2>
+                    </div>
+                    <div style={{ width: 44, height: 44, borderRadius: "50%", background: "rgba(255,255,255,0.1)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22 }}>📚</div>
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {ROWS.map(r => (
+                      <div key={r.id} style={{ flex: 1, background: "rgba(255,255,255,0.1)", borderRadius: 10, padding: "8px 6px", textAlign: "center" }}>
+                        <div style={{ color: "#f5f0e8", fontWeight: 800, fontSize: 16 }}>{c.rows[r.id]}/{r.maxStamps}</div>
+                        <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 10 }}>F{r.id} · {r.reward}</div>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ marginTop: 14 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
+                      <span style={{ color: "rgba(255,255,255,0.5)", fontSize: 11 }}>Progreso total</span>
+                      <span style={{ color: "#d97706", fontSize: 11, fontWeight: 700 }}>{totalStamps}/{maxStamps}</span>
+                    </div>
+                    <div style={{ background: "rgba(255,255,255,0.1)", borderRadius: 10, height: 6, overflow: "hidden" }}>
+                      <div style={{ width: `${(totalStamps / maxStamps) * 100}%`, height: "100%", background: "linear-gradient(90deg, #b45309, #d97706)", borderRadius: 10, transition: "width 0.5s ease" }} />
+                    </div>
+                  </div>
+                  {full && (
+                    <div style={{ marginTop: 14, background: "rgba(255,255,255,0.15)", borderRadius: 12, padding: "10px 14px", textAlign: "center" }}>
+                      <span style={{ color: "#fef3c7", fontSize: 13, fontWeight: 800 }}>🏆 ¡Tarjeta completa! Ganas 20% descuento especial</span>
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ background: "#f5f0e8", borderRadius: 22, padding: 20, boxShadow: "0 20px 60px rgba(0,0,0,0.4)" }}>
+                  <h3 style={{ margin: "0 0 16px", fontFamily: "'Cormorant Garamond', serif", fontSize: 20, color: "#1c1007" }}>Mis sellos</h3>
+                  {ROWS.map(r => (
+                    <RowCard key={r.id} row={r} count={c.rows[r.id]} customerKey={currentKey} stampAnim={stampAnim} />
+                  ))}
+                  <div style={{ background: "#fef3c7", borderRadius: 12, padding: "10px 14px", textAlign: "center", border: "1px solid #fde68a" }}>
+                    <p style={{ margin: 0, fontSize: 12, color: "#92400e", fontWeight: 700 }}>🏆 Completa las 3 filas y gana un 20% descuento especial</p>
+                  </div>
+                </div>
+
+                <button onClick={() => { setScreen("home"); setCurrentKey(null); setName(""); setPhone(""); }} style={{
+                  width: "100%", marginTop: 14, padding: 12,
+                  background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)",
+                  borderRadius: 12, color: "#78716c", fontSize: 13, cursor: "pointer",
+                }}>Salir</button>
+              </div>
+            );
+          })()}
+
+          {/* ADMIN PANEL */}
+          {screen === "admin" && (
+            <div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+                <div>
+                  <h2 style={{ color: "#f5f0e8", margin: 0, fontSize: 22, fontFamily: "'Cormorant Garamond', serif" }}>Panel Admin</h2>
+                  <p style={{ color: "#57534e", fontSize: 12, margin: "2px 0 0" }}>Ferastore Diseño Creativo</p>
+                </div>
+                <button onClick={() => setScreen("home")} style={{
+                  background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.1)",
+                  color: "#a8a29e", padding: "6px 14px", borderRadius: 8, cursor: "pointer", fontSize: 13,
+                }}>Salir</button>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 10, background: "rgba(255,255,255,0.05)", borderRadius: 12, padding: "4px 14px", marginBottom: 16, border: "1px solid rgba(255,255,255,0.08)" }}>
+                <span style={{ color: "#57534e" }}>🔍</span>
+                <input
+                  placeholder="Buscar por nombre o teléfono..."
+                  value={search} onChange={e => setSearch(e.target.value)}
+                  style={{ flex: 1, background: "transparent", border: "none", color: "#f5f0e8", fontSize: 14, padding: "10px 0", fontFamily: "'DM Sans', sans-serif" }}
+                />
+              </div>
+
+              <p style={{ color: "#57534e", fontSize: 12, margin: "0 0 14px" }}>
+                {filtered.length} cliente{filtered.length !== 1 ? "s" : ""} registrado{filtered.length !== 1 ? "s" : ""}
+              </p>
+
+              {filtered.length === 0 && (
+                <div style={{ textAlign: "center", padding: 40 }}>
+                  <div style={{ fontSize: 40, marginBottom: 10 }}>👥</div>
+                  <p style={{ color: "#57534e" }}>Aún no hay clientes registrados</p>
+                </div>
+              )}
+
+              {filtered.map(c => {
+                const full = isFullComplete(c);
+                return (
+                  <div key={c.key} style={{
+                    background: "#f5f0e8", borderRadius: 18, padding: 18, marginBottom: 14,
+                    border: full ? "2px solid #d97706" : "1px solid #e7e0d5",
+                    boxShadow: "0 8px 30px rgba(0,0,0,0.3)",
+                  }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 14 }}>
+                      <div>
+                        <p style={{ color: "#1c1007", fontWeight: 800, fontSize: 16, margin: 0, fontFamily: "'Cormorant Garamond', serif" }}>{c.name}</p>
+                        <p style={{ color: "#78716c", fontSize: 12, margin: "2px 0 0" }}>{c.phone}</p>
+                      </div>
+                      {full && <span style={{ background: "#d97706", color: "white", fontSize: 11, fontWeight: 800, padding: "4px 10px", borderRadius: 20 }}>🏆 Completa</span>}
+                    </div>
+                    {ROWS.map(row => (
+                      <RowCard key={row.id} row={row} count={c.rows[row.id]} forAdmin={true} customerKey={c.key} onStamp={addStamp} onReset={resetRow} stampAnim={stampAnim} />
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+        </div>
+      </div>
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
